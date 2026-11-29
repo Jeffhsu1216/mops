@@ -1,6 +1,7 @@
 import httpx
 from bs4 import BeautifulSoup
 import json
+import re
 import asyncio
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -41,6 +42,31 @@ def tier_label(tiers: dict, co_id: str) -> str:
     return f"T{t}" if t else "-"
 
 
+ONLINE_KW = ("線上", "視訊", "網路", "直播", "電話會議", "webcast", "online", "virtual",
+             "teams", "zoom", "webex", "google meet", "conference call", "http")
+# 實體場地的字樣：門牌（12號、11樓、3F）或場地名稱。主辦單位名稱（某某證券、證交所）不算場地。
+VENUE_RE = re.compile(r"[0-9０-９一二三四五六七八九十百]+\s*(號|樓|f\b)|飯店|酒店|會議室|會議中心|會館|大樓|廳|教室|多功能|會議廳|總部|廠區")
+NO_VENUE_KW = ("不設實體", "不另設實體", "無實體", "未設實體", "不舉辦實體", "無現場")
+
+
+def classify_place(place: str) -> str:
+    """依「召開法人說明會地點」判斷：線上／實體／實體＋線上；沒有地點回傳空字串"""
+    p = (place or "").strip()
+    if not p:
+        return ""
+    low = p.lower()
+    online = any(k in low for k in ONLINE_KW)
+    if not online:
+        return "實體"
+    if any(k in low for k in NO_VENUE_KW):
+        return "線上"
+    return "實體＋線上" if VENUE_RE.search(low) else "線上"
+
+
+def is_online_only(data) -> bool:
+    return isinstance(data, dict) and data.get("mode") == "線上"
+
+
 def load_state() -> dict:
     """讀取上次的日期記錄"""
     if Path(STATE_FILE).exists():
@@ -75,11 +101,13 @@ def generate_readme(companies: list[str], state: dict, updates: list[str], names
         return (-int(sort_val) if sort_val.isdigit() else 0, content)
 
     sorted_companies = sorted(companies, key=sort_key)
+    hidden = [c for c in sorted_companies if is_online_only(state.get(c))]
+    sorted_companies = [c for c in sorted_companies if c not in set(hidden)]
 
     lines = [
         "# 法說會追蹤",
         "",
-        "built by [小嚴](https://linkedin.com/in/syen9904)（fork：加上 Tier 標籤）",
+        "built by [小嚴](https://linkedin.com/in/syen9904)（fork：加上 Tier 標籤、只列實體法說會）",
         "",
         f"最後執行：{now} (UTC+8)",
         "",
@@ -96,9 +124,10 @@ def generate_readme(companies: list[str], state: dict, updates: list[str], names
     lines.append("")
     lines.append("- 每日盤前盤後自動更新（確切時間以伺服器排程為主）")
     lines.append("- 排序：更新時間（新→舊），再依法說會開始日期（舊→新）")
+    lines.append(f"- 只列實體場次（含實體＋線上）；純線上法說會不列，本次隱藏 {len(hidden)} 家")
     lines.append("")
-    lines.append("| Tier | 代號 | 公司 | 法說會日期 | 更新時間 |")
-    lines.append("|------|------|------|-----------|---------|")
+    lines.append("| Tier | 代號 | 公司 | 法說會日期 | 時間 | 形式 | 地點 | 更新時間 |")
+    lines.append("|------|------|------|-----------|------|------|------|---------|")
 
     for co_id in sorted_companies:
         name = names.get(co_id, co_id)
@@ -106,10 +135,14 @@ def generate_readme(companies: list[str], state: dict, updates: list[str], names
         if isinstance(data, dict):
             content = data.get("content", "-")
             updated = data.get("updated", "-")
+            time_ = data.get("time") or "-"
+            mode = data.get("mode") or "-"
+            place = (data.get("place") or "-").replace("|", "／").replace("\n", " ")
         else:
             content = data if data else "-"
             updated = "-"
-        lines.append(f"| {tier_label(tiers, co_id)} | {co_id} | {name} | {content} | {updated} |")
+            time_ = mode = place = "-"
+        lines.append(f"| {tier_label(tiers, co_id)} | {co_id} | {name} | {content} | {time_} | {mode} | {place} | {updated} |")
 
     lines.append("")
     lines.append("---")
@@ -119,8 +152,8 @@ def generate_readme(companies: list[str], state: dict, updates: list[str], names
     Path(README_FILE).write_text("\n".join(lines), encoding="utf-8")
 
 
-async def fetch_content(client: httpx.AsyncClient, co_id: str) -> tuple[str | None, str | None]:
-    """從 HTML 抓公司名稱和法說會日期，回傳 (name, date)"""
+async def fetch_content(client: httpx.AsyncClient, co_id: str) -> tuple[str | None, str | None, str, str]:
+    """從 HTML 抓公司名稱、法說會日期、時間、地點，回傳 (name, date, time, place)"""
     try:
         res = await client.post(
             "https://mopsov.twse.com.tw/mops/web/ajax_t100sb07_1",
@@ -147,10 +180,21 @@ async def fetch_content(client: httpx.AsyncClient, co_id: str) -> tuple[str | No
         if "公司名稱：" in text:
             name = text.split("公司名稱：")[1].split()[0].strip()
 
-        # 抓法說會日期
+        # 抓法說會日期、時間、地點
         date = None
+        time_ = ""
+        place = ""
         for tr in soup.select("tr"):
-            if "召開法人說明會日期" in tr.get_text():
+            row_text = tr.get_text()
+            if "召開法人說明會地點" in row_text and not place:
+                td = tr.select("td")[-1] if tr.select("td") else None
+                if td:
+                    place = " ".join(td.get_text().split())
+                continue
+            if "召開法人說明會日期" in row_text and date is None:
+                m = re.search(r"時間：\s*(\d{1,2})\s*點\s*(\d{1,2})\s*分", " ".join(row_text.split()))
+                if m:
+                    time_ = f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
                 td = tr.select("td")[-1] if tr.select("td") else None
                 if td:
                     blues = [f.get_text().strip() for f in td.select("font[color=blue]")]
@@ -160,12 +204,11 @@ async def fetch_content(client: httpx.AsyncClient, co_id: str) -> tuple[str | No
                         date = start if start == end else f"{start} ~ {end[4:]}"
                     elif dates:
                         date = dates[0]
-                break
 
-        return name, date
+        return name, date, time_, place
     except Exception as e:
         print(f"Error fetching {co_id}: {e}")
-        return None, None
+        return None, None, "", ""
 
 
 async def main():
@@ -188,14 +231,21 @@ async def main():
             old = state.get(co_id, {})
             old_content = old.get("content", "") if isinstance(old, dict) else old
 
-            name, new_content = await fetch_content(client, co_id)
+            name, new_content, new_time, new_place = await fetch_content(client, co_id)
             names[co_id] = name or co_id
+            mode = classify_place(new_place)
 
             if new_content and new_content != old_content:
-                updates.append(f"**{co_id} {name or ''}**（{tier_label(tiers, co_id)}）")
-                state[co_id] = {"content": new_content, "updated": now_str}
-                print(f"  {co_id} {name}: UPDATED")
+                state[co_id] = {"content": new_content, "updated": now_str,
+                                "time": new_time, "place": new_place, "mode": mode}
+                # 純線上場次不列入「本次更新」
+                if mode != "線上":
+                    updates.append(f"**{co_id} {name or ''}**（{tier_label(tiers, co_id)}｜{mode or '形式未載'}）")
+                print(f"  {co_id} {name}: UPDATED ({mode})")
             else:
+                # 日期沒變也補上／更新時間、地點、形式（不動「更新時間」）
+                if new_content and isinstance(state.get(co_id), dict):
+                    state[co_id].update({"time": new_time, "place": new_place, "mode": mode})
                 print(f"  {co_id} {name}: no change")
 
             await asyncio.sleep(0.1)

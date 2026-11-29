@@ -235,6 +235,7 @@
       <span><strong id="total-count">-</strong> in watchlist</span>
       <span><strong id="visible-count">-</strong> shown</span>
       <span><strong id="recent-count">-</strong> updated in last run</span>
+      <span>in-person only · <strong id="online-count">-</strong> online-only hidden</span>
     </div>
 
     <div class="table-wrap">
@@ -246,11 +247,13 @@
             <th data-col="1">Company <span class="arrow">&#9650;</span></th>
             <th data-col="2">Chinese <span class="arrow">&#9650;</span></th>
             <th data-col="3">Earnings Call Date <span class="arrow">&#9650;</span></th>
+            <th data-col="6">Time <span class="arrow">&#9650;</span></th>
+            <th data-col="7">Venue <span class="arrow">&#9650;</span></th>
             <th data-col="4">Updated <span class="arrow">&#9650;</span></th>
           </tr>
         </thead>
         <tbody id="tbody">
-          <tr><td colspan="6" class="loading">Loading data...</td></tr>
+          <tr><td colspan="8" class="loading">Loading data...</td></tr>
         </tbody>
       </table>
     </div>
@@ -295,7 +298,13 @@
         if (u > latestUpdated) latestUpdated = u;
       }
 
-      allRows = Object.entries(state).map(([id, data]) => {
+      // 只列實體場次（含實體＋線上）；純線上法說會不顯示
+      const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+      const entries = Object.entries(state);
+      const inPerson = entries.filter(([, d]) => !(d && typeof d === 'object' && d.mode === '線上'));
+      document.getElementById('online-count').textContent = entries.length - inPerson.length;
+
+      allRows = inPerson.map(([id, data]) => {
         const info = names[id] || {};
         const enName = info.en || id;
         const zhName = info.zh || '';
@@ -305,7 +314,9 @@
         // 判斷法說會是否在今天或之後
         const dateMatch = dateClean.match(/^(\d{4})\/(\d{2})\/(\d{2})/);
         const upcoming = dateMatch ? new Date(dateMatch[1], dateMatch[2] - 1, dateMatch[3]) >= new Date(new Date().toDateString()) : false;
-        return { id, tier: tiers[id] ? 'T' + tiers[id] : '-', name: enName, zhName, date: dateClean, updated, recent: updated === latestUpdated, upcoming };
+        const time = typeof data === 'object' ? (data.time || '-') : '-';
+        const place = typeof data === 'object' && data.place ? esc(data.place) : '-';
+        return { id, tier: tiers[id] ? 'T' + tiers[id] : '-', name: enName, zhName, date: dateClean, updated, time, place, recent: updated === latestUpdated, upcoming };
       });
 
       const recentCount = allRows.filter(r => r.recent).length;
@@ -317,7 +328,7 @@
       sortAndRender();
     } catch (e) {
       document.getElementById('tbody').innerHTML =
-        '<tr><td colspan="6" class="loading">Failed to load data. Make sure state.json exists.</td></tr>';
+        '<tr><td colspan="8" class="loading">Failed to load data. Make sure state.json exists.</td></tr>';
     }
   }
 
@@ -333,7 +344,7 @@
         return (a.date || '').localeCompare(b.date || ''); // date asc
       });
     } else {
-      const key = ['id', 'name', 'zhName', 'date', 'updated', 'tier'][sortCol];
+      const key = ['id', 'name', 'zhName', 'date', 'updated', 'tier', 'time', 'place'][sortCol];
       allRows.sort((a, b) => {
         const av = a[key] || '';
         const bv = b[key] || '';
@@ -355,14 +366,14 @@
     const tbody = document.getElementById('tbody');
 
     if (filtered.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" class="no-data">No matching companies found.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="no-data">No matching companies found.</td></tr>';
       return;
     }
 
     tbody.innerHTML = filtered.map(r => {
       const cls = r.recent ? ' class="recent"' : '';
       const badge = r.recent ? '<span class="badge">NEW</span>' : '';
-      return `<tr${cls}><td>${r.tier}</td><td>${r.id}</td><td>${r.name}${badge}</td><td>${r.zhName}</td><td>${r.date}</td><td>${r.updated}</td></tr>`;
+      return `<tr${cls}><td>${r.tier}</td><td>${r.id}</td><td>${r.name}${badge}</td><td>${r.zhName}</td><td>${r.date}</td><td>${r.time}</td><td style="white-space:normal;min-width:220px">${r.place}</td><td>${r.updated}</td></tr>`;
     }).join('');
   }
 
