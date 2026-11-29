@@ -46,15 +46,26 @@ ONLINE_KW = ("線上", "視訊", "網路", "直播", "電話會議", "webcast", 
              "teams", "zoom", "webex", "google meet", "conference call", "http")
 # 實體場地的字樣：門牌（12號、11樓、3F）或場地名稱。主辦單位名稱（某某證券、證交所）不算場地。
 VENUE_RE = re.compile(r"[0-9０-９一二三四五六七八九十百]+\s*(號|樓|f\b)|飯店|酒店|會議室|會議中心|會館|大樓|廳|教室|多功能|會議廳|總部|廠區")
+# 海外場次（券商海外論壇、海外路演）。台灣場地名稱裡不會出現這些字。
+OVERSEAS_KW = ("新加坡", "香港", "澳門", "倫敦", "歐洲", "美國", "紐約", "波士頓", "舊金山", "洛杉磯", "芝加哥",
+               "日本", "東京", "大阪", "韓國", "首爾", "上海", "北京", "深圳", "廣州", "泰國", "曼谷",
+               "馬來西亞", "吉隆坡", "越南", "胡志明", "河內", "印尼", "雅加達", "菲律賓", "馬尼拉", "印度", "孟買",
+               "澳洲", "雪梨", "墨爾本", "杜拜", "巴黎", "法蘭克福", "蘇黎世", "日內瓦", "愛丁堡", "阿姆斯特丹",
+               "米蘭", "馬德里", "斯德哥爾摩", "哥本哈根", "多倫多", "溫哥華", "海外",
+               "singapore", "hong kong", "london", "new york", "boston", "san francisco", "tokyo",
+               "seoul", "shanghai", "europe", "bangkok", "kuala lumpur", "sydney", "dubai")
+HIDDEN_MODES = ("線上", "海外")
 NO_VENUE_KW = ("不設實體", "不另設實體", "無實體", "未設實體", "不舉辦實體", "無現場")
 
 
 def classify_place(place: str) -> str:
-    """依「召開法人說明會地點」判斷：線上／實體／實體＋線上；沒有地點回傳空字串"""
+    """依「召開法人說明會地點」判斷：線上／海外／實體／實體＋線上；沒有地點回傳空字串"""
     p = (place or "").strip()
     if not p:
         return ""
     low = p.lower()
+    if any(k in low for k in OVERSEAS_KW):
+        return "海外"
     online = any(k in low for k in ONLINE_KW)
     if not online:
         return "實體"
@@ -64,7 +75,7 @@ def classify_place(place: str) -> str:
 
 
 def is_online_only(data) -> bool:
-    return isinstance(data, dict) and data.get("mode") == "線上"
+    return isinstance(data, dict) and data.get("mode") in HIDDEN_MODES
 
 
 def load_state() -> dict:
@@ -107,7 +118,7 @@ def generate_readme(companies: list[str], state: dict, updates: list[str], names
     lines = [
         "# 法說會追蹤",
         "",
-        "built by [小嚴](https://linkedin.com/in/syen9904)（fork：加上 Tier 標籤、只列實體法說會）",
+        "built by [小嚴](https://linkedin.com/in/syen9904)（fork：加上 Tier 標籤、只列台灣實體法說會）",
         "",
         f"最後執行：{now} (UTC+8)",
         "",
@@ -124,7 +135,7 @@ def generate_readme(companies: list[str], state: dict, updates: list[str], names
     lines.append("")
     lines.append("- 每日盤前盤後自動更新（確切時間以伺服器排程為主）")
     lines.append("- 排序：更新時間（新→舊），再依法說會開始日期（舊→新）")
-    lines.append(f"- 只列實體場次（含實體＋線上）；純線上法說會不列，本次隱藏 {len(hidden)} 家")
+    lines.append(f"- 只列台灣實體場次（含實體＋線上）；純線上與海外場次不列，本次隱藏 {len(hidden)} 家")
     lines.append("")
     lines.append("| Tier | 代號 | 公司 | 法說會日期 | 時間 | 形式 | 地點 | 更新時間 |")
     lines.append("|------|------|------|-----------|------|------|------|---------|")
@@ -238,8 +249,8 @@ async def main():
             if new_content and new_content != old_content:
                 state[co_id] = {"content": new_content, "updated": now_str,
                                 "time": new_time, "place": new_place, "mode": mode}
-                # 純線上場次不列入「本次更新」
-                if mode != "線上":
+                # 純線上與海外場次不列入「本次更新」
+                if mode not in HIDDEN_MODES:
                     updates.append(f"**{co_id} {name or ''}**（{tier_label(tiers, co_id)}｜{mode or '形式未載'}）")
                 print(f"  {co_id} {name}: UPDATED ({mode})")
             else:

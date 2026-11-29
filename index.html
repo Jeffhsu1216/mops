@@ -235,7 +235,7 @@
       <span><strong id="total-count">-</strong> in watchlist</span>
       <span><strong id="visible-count">-</strong> shown</span>
       <span><strong id="recent-count">-</strong> updated in last run</span>
-      <span>in-person only · <strong id="online-count">-</strong> online-only hidden</span>
+      <span>in-person only · <strong id="online-count">-</strong> online / overseas hidden</span>
     </div>
 
     <div class="table-wrap">
@@ -298,10 +298,10 @@
         if (u > latestUpdated) latestUpdated = u;
       }
 
-      // 只列實體場次（含實體＋線上）；純線上法說會不顯示
+      // 只列台灣實體場次（含實體＋線上）；純線上與海外場次不顯示
       const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
       const entries = Object.entries(state);
-      const inPerson = entries.filter(([, d]) => !(d && typeof d === 'object' && d.mode === '線上'));
+      const inPerson = entries.filter(([, d]) => !(d && typeof d === 'object' && (d.mode === '線上' || d.mode === '海外')));
       document.getElementById('online-count').textContent = entries.length - inPerson.length;
 
       allRows = inPerson.map(([id, data]) => {
